@@ -119,7 +119,7 @@
     $('#newPersonBtn').textContent = me.role === 'owner' ? '+ Add person' : '+ Add staff member';
     $('#catPanel').hidden = me.role !== 'owner';
     $('#importRulesBtn').hidden = me.role !== 'owner';
-    $('#importClientsBtn').hidden = me.role !== 'owner';
+    $('#importClientsBtn').hidden = me.role !== 'owner'; $('#exportClientsBtn').hidden = me.role !== 'owner';
     if ((!lead() && ['recurring', 'feed'].includes(state.tab)) || (!mgmt() && ['people', 'portal'].includes(state.tab))) state.tab = 'tasks';
     setTab(state.tab);
     await refresh();
@@ -153,7 +153,27 @@
     if (lead()) renderRules();
     if (mgmt()) { renderPeople(); renderPortalAdmin(); }
   }
-  function renderBoards() { renderTasks(); if (lead()) renderFeed(); }
+  function renderBoards() { renderTasks(); if (lead()) renderFeed(); renderInbox(); }
+  /* New work clients asked for on their portal, waiting to be assigned */
+  function renderInbox() {
+    const box = $('#reqInbox'); const list = mgmt() ? state.tasks.filter(t => t.clientRequest && !t.clientRequest.triaged && t.canEdit && t.status !== 'done') : [];
+    box.hidden = !list.length; if (!list.length) return;
+    $('#reqInboxN').textContent = list.length; const host = $('#reqList'); host.replaceChildren();
+    for (const t of list.sort((a, b) => a.createdAt - b.createdAt)) {
+      const c = el('article', 'req-card');
+      const top = el('div', 'req-top'); top.append(el('span', 'chip client', t.clientName || 'Client'), el('small', null, `from ${t.clientRequest.by} · ${fmtStamp(t.createdAt)}`)); c.append(top);
+      c.append(el('p', 'req-title', t.title));
+      if (t.clientRequest.text) c.append(el('p', 'req-text', t.clientRequest.text));
+      if (t.due) c.append(el('p', 'req-due', 'Needed by ' + fmtDate(t.due)));
+      if (onHold(t)) c.append(holdBadge(t, true));
+      const a = el('div', 'req-acts');
+      a.append(btn('Assign to staff', 'primary sm', () => openTask(t, 'triage')));
+      if (!onHold(t)) a.append(btn('Hold for client', 'ghost sm', () => openHold(t)));
+      const mineNow = t.assigneeIds.includes(state.me.id);
+      a.append(btn(mineNow ? 'Keep it myself' : 'Leave with ' + t.assigneeName, 'ghost sm', async () => { if (await patchTask(t, { triage: true }, mineNow ? 'Kept with you. It is on your board now.' : 'Left with ' + t.assigneeName)) renderBoards(); }));
+      c.append(a); host.append(c);
+    }
+  }
 
   /* ---------- filters ---------- */
   function fillSelect(sel, first, items) {
@@ -421,6 +441,7 @@
     const tags = el('div', 'tt-tags');
     if (t.visibility === 'personal') tags.append(el('span', 'chip personal', 'Personal'));
     if (t.selfAdded && !mine && t.visibility !== 'personal') tags.append(el('span', 'chip watch', 'Self-added'));
+    if (t.clientRequest) { const ch = el('span', 'chip client-req', 'Client request · ' + t.clientRequest.by); if (t.clientRequest.text) ch.title = t.clientRequest.text; tags.append(ch); }
     if (me.role === 'partner' && !mine && t.createdBy !== me.id && t.partnerIds.includes(me.id)) tags.append(el('span', 'chip watch', 'Following'));
     if (t.recurringId) tags.append(el('span', 'repeat', '↻ Recurring'));
     if (tags.children.length) td.append(tags);
@@ -513,6 +534,7 @@
     if (t.categoryName) tags.append(el('span', 'chip', t.categoryName));
     if (me.role === 'partner' && !mine && t.createdBy !== me.id && t.partnerIds.includes(me.id)) tags.append(el('span', 'chip watch', 'Following as partner'));
     if (t.selfAdded && !mine && t.visibility !== 'personal') tags.append(el('span', 'chip watch', 'Self-added'));
+    if (t.clientRequest) { const ch = el('span', 'chip client-req', 'Client request · ' + t.clientRequest.by); if (t.clientRequest.text) ch.title = t.clientRequest.text; tags.append(ch); }
     if (t.recurringId) tags.append(el('span', 'repeat', '↻ Recurring'));
     if (tags.children.length) c.append(tags);
     c.append(el('p', 'card-t', t.title));
@@ -884,7 +906,8 @@
   document.querySelectorAll('input[name="tType"]').forEach(r => r.addEventListener('change', syncTaskType));
   function openTask(t, mode) {
     state.editing = t || null;
-    taskMode = t ? (t.assigneeIds.length === 1 && t.assigneeIds[0] === state.me.id && t.createdBy === state.me.id ? 'own' : 'assign') : (mode || 'assign');
+    const triage = !!t && mode === 'triage'; state.triage = triage;
+    taskMode = t ? (!triage && t.assigneeIds.length === 1 && t.assigneeIds[0] === state.me.id && t.createdBy === state.me.id ? 'own' : 'assign') : (mode || 'assign');
     $('#taskForm').reset(); showErr('#taskError');
     closeAddNew(); fillCats($('#tCat'), true);
     fillPersonal($('#tPCat'), 'categories', t?.personalCategoryId); fillPersonal($('#tProject'), 'projects', t?.projectId);
@@ -903,13 +926,17 @@
       if (selClients.size === 1) $('#tClient').value = String([...selClients][0]);
       if ($('#fCat').value) $('#tCat').value = $('#fCat').value;
     }
-    $('#taskDlgTitle').textContent = t ? 'Edit task' : taskMode === 'own' ? 'Add my task' : 'Assign task';
-    $('#taskSave').textContent = t ? 'Save changes' : taskMode === 'own' ? 'Add task' : 'Assign task';
+    $('#taskDlgTitle').textContent = triage ? 'Assign client request' : t ? 'Edit task' : taskMode === 'own' ? 'Add my task' : 'Assign task';
+    $('#taskSave').textContent = triage ? 'Assign' : t ? 'Save changes' : taskMode === 'own' ? 'Add task' : 'Assign task';
+    // assigning a client's request: the partner can put it on hold for missing documents in the same step
+    $('#tHoldWrap').hidden = !triage || onHold(t); $('#tHoldOn').checked = false; $('#tHoldBody').hidden = true;
+    if (triage) whoBox().querySelectorAll('input:checked').forEach(i => i.click()); // start empty: the partner picks who does it
     syncTaskType(); $('#tCat').dataset.prev = $('#tCat').value;
     if (taskMode === 'assign' && !whoBox().querySelector('input')) showErr('#taskError', 'Add people on the People tab first.');
     $('#taskDlg').showModal(); $('#tTitle').focus();
   }
   $('#newTaskBtn').onclick = () => openTask(null, lead() ? 'assign' : 'own');
+  $('#tHoldOn').onchange = () => { $('#tHoldBody').hidden = !$('#tHoldOn').checked; if ($('#tHoldOn').checked) $('#tHoldItems').focus(); };
   $('#newOwnBtn').onclick = () => openTask(null, 'own');
   $('#taskForm').addEventListener('submit', async e => {
     e.preventDefault(); showErr('#taskError');
@@ -928,9 +955,20 @@
     if ($('#tCat').required && !body.categoryId) return showErr('#taskError', 'Choose a task category.');
     if ($('#tClient').required && !body.clientId) return showErr('#taskError', 'Choose a client.');
     if (own && !personal && state.me.role === 'manager' && !body.partnerIds.length) return showErr('#taskError', 'Choose at least one partner who can follow this task.');
+    const holdItems = state.triage && $('#tHoldOn').checked ? $('#tHoldItems').value.split('\n').map(x => x.trim()).filter(Boolean).map(text => ({ text })) : [];
+    if (state.triage && $('#tHoldOn').checked && !holdItems.length) return showErr('#taskError', 'List what is needed from the client, one item per line, or untick “Put on hold”.');
+    if (state.triage) body.triage = true;
     const b = $('#taskSave'); b.disabled = true;
     try {
-      if (state.editing) { const { task } = await api('PATCH', '/api/tasks/' + state.editing.id, body); state.tasks = state.tasks.map(x => x.id === task.id ? task : x); toast('Task updated'); }
+      if (state.editing) {
+        let { task } = await api('PATCH', '/api/tasks/' + state.editing.id, body);
+        if (holdItems.length) {
+          try { task = (await api('PUT', `/api/tasks/${task.id}/hold`, { items: holdItems, note: $('#tHoldNote').value.trim() })).task; }
+          catch (err) { state.tasks = state.tasks.map(x => x.id === task.id ? task : x); render(); showErr('#taskError', 'Assigned, but the hold was not saved: ' + err.message); return; }
+        }
+        state.tasks = state.tasks.map(x => x.id === task.id ? task : x);
+        toast(state.triage ? `Assigned to ${task.assigneeName}${holdItems.length ? ' and on hold until the client sends what is needed' : ''}` : 'Task updated');
+      }
       else {
         const { task } = await api('POST', '/api/tasks', body); state.tasks.unshift(task);
         toast(personal ? 'Added to your feed. Only you can see it.' : own ? (state.me.role === 'staff' ? 'Task added' : 'Added to your feed') : 'Assigned to ' + task.assigneeName);
@@ -965,7 +1003,7 @@
       ? (state.me.role === 'owner' ? 'Each international client is visible only to you and the partners and staff listed on it.' : 'International clients you have been given access to. Only the people listed on each client can see it.')
       : ({ owner: 'All clients, their registrations and portal logins.', partner: 'All clients and their portal logins. You can edit the clients you are in charge of.', staff: 'All clients and their portal logins. You can add a client and edit the ones you added. Each time you show a password it is recorded.' }[state.me.role] || '');
     $('#newClientBtn').textContent = intl ? '+ Add international client' : '+ Add client'; $('#newClientBtn').hidden = !canAddClient(state.clientScope);
-    $('#importClientsBtn').hidden = intl || state.me.role !== 'owner';
+    $('#importClientsBtn').hidden = intl || state.me.role !== 'owner'; $('#exportClientsBtn').hidden = state.me.role !== 'owner';
     $('#cSearch').placeholder = intl ? 'Name, code, country or tax ID' : 'Name, code, NTN or STRN';
     const items = filteredClients();
     const anyInScope = state.clients.some(c => c.scope === state.clientScope);
@@ -1563,6 +1601,26 @@
   }
   $('#importRulesBtn').onclick = () => openImport('rules');
   $('#importClientsBtn').onclick = () => openImport('clients');
+  /* Export clients to Excel (owner only; the server checks too) */
+  $('#exportClientsBtn').onclick = () => {
+    $('#exportForm').reset(); showErr('#exportError'); $('#exWarn').hidden = true;
+    const cur = state.clientScope === 'intl' ? 'intl' : 'all'; document.querySelector(`input[name=exScope][value=${cur}]`).checked = true;
+    $('#exSecrets').disabled = !state.config.credsEnabled; $('#exSecrets').closest('label').title = state.config.credsEnabled ? '' : 'Passwords are switched off until CRED_KEY is set.';
+    $('#exportDlg').showModal();
+  };
+  $('#exSecrets').onchange = () => { $('#exWarn').hidden = !$('#exSecrets').checked; $('#exportGo').textContent = $('#exSecrets').checked ? 'Download confidential file' : 'Download Excel file'; };
+  $('#exportForm').addEventListener('submit', async e => {
+    e.preventDefault(); showErr('#exportError'); const b = $('#exportGo'); b.disabled = true;
+    const scope = document.querySelector('input[name=exScope]:checked').value, secrets = $('#exSecrets').checked;
+    try {
+      const res = await fetch(`/api/clients/export?scope=${scope}&secrets=${secrets ? 1 : 0}`, { credentials: 'same-origin', headers: { 'X-CBG': '1' } });
+      if (!res.ok) { let m = 'Export failed. Try again.'; try { m = (await res.json()).error || m; } catch { } throw new Error(m); }
+      const blob = await res.blob(); const name = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'CBG-Clients.xlsx';
+      const a = el('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      $('#exportDlg').close(); toast(secrets ? 'Confidential file downloaded. Keep it safe.' : 'Excel file downloaded');
+    } catch (err) { showErr('#exportError', err.message); }
+    finally { b.disabled = false; }
+  });
   $('#importFile').addEventListener('change', async () => {
     const f = $('#importFile').files[0]; showErr('#importError'); $('#importGo').disabled = true; importRows = null;
     if (!f) return;
@@ -1603,6 +1661,21 @@
     catch (err) { if (err.status !== 401) toast(err.message); }
   }
   $('#pvChangePw').onclick = () => openPassword(false);
+  $('#pvReqBtn').onclick = () => {
+    const cos = pv.companies; if (!cos.length) { toast('No companies are linked to your login yet.'); return; }
+    $('#prqForm').reset(); showErr('#prqError');
+    const sel = $('#prqCo'); sel.replaceChildren(); for (const c of cos) opt(sel, c.id, c.name);
+    if (pv.pick !== 'all') sel.value = pv.pick; $('#prqCoWrap').hidden = cos.length < 2;
+    $('#prqDue').min = today(); $('#prqDlg').showModal(); $('#prqTitle').focus();
+  };
+  $('#prqForm').addEventListener('submit', async e => {
+    e.preventDefault(); showErr('#prqError'); const b = $('#prqSave'); b.disabled = true;
+    try {
+      const r = await api('POST', '/api/portal/tasks', { clientId: Number($('#prqCo').value), title: $('#prqTitle').value.trim(), details: $('#prqDetails').value.trim(), due: $('#prqDue').value });
+      $('#prqDlg').close(); toast(r.sentTo ? `Request sent to ${r.sentTo}. Thank you.` : 'Request sent. Thank you.'); await refreshPortal();
+    } catch (err) { showErr('#prqError', err.message); }
+    finally { b.disabled = false; }
+  });
   $('#pvLogout').onclick = async () => { try { await api('POST', '/api/logout'); } catch { } pv.account = null; show('login'); $('#lUser').focus(); };
   setInterval(() => { if (pv.account && !document.hidden && !$('#portalView').hidden && !document.querySelector('dialog[open]')) refreshPortal(); }, 120000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && pv.account && !$('#portalView').hidden) refreshPortal(); });
@@ -1745,6 +1818,7 @@
       const tr = el('tr', 'pv-row-' + t.status);
       const cell = (label, cls) => { const d = el('td', cls); d.dataset.label = label; tr.append(d); return d; };
       const a = cell('Work', 'pv-work'); a.append(el('b', null, t.title)); if (t.category) a.append(el('span', 'pv-cat', t.category));
+      if (t.requested) { a.append(el('span', 'pv-yours', 'Your request')); if (t.requestText) a.append(el('small', 'pv-req-txt', t.requestText)); }
       const du = cell('Due', 'nowrap'); du.append(document.createTextNode(t.due ? fmtDate(t.due) : '—')); if (dueHint(t)) du.append(el('small', 'pv-hint', dueHint(t)));
       const st = cell('Status'); st.append(t.onHold ? el('span', 'pv-st pv-st-hold', 'Waiting for you') : el('span', 'pv-st pv-st-' + t.status, PV_STATUS[t.status]));
       const cd = cell('Completed', 'nowrap'); cd.textContent = t.doneAt ? fmtDate(doneYmd(t.doneAt)) : '—'; if (!t.doneAt) cd.classList.add('pv-nil');

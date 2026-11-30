@@ -166,6 +166,10 @@ CREATE TABLE IF NOT EXISTS recurring (
              text TEXT NOT NULL, created_by INTEGER REFERENCES users(id), created_at INTEGER NOT NULL,
              client_sent_at INTEGER, received_at INTEGER, received_by INTEGER REFERENCES users(id));
            CREATE INDEX IF NOT EXISTS task_requests_task ON task_requests(task_id);`);
+  // Version 2.24: clients can ask for new work from their portal
+  add('client_request_by', 'INTEGER REFERENCES portal_accounts(id) ON DELETE SET NULL');
+  add('client_request_text', "TEXT NOT NULL DEFAULT ''");
+  add('request_triaged', 'INTEGER NOT NULL DEFAULT 0'); // set once a partner has assigned the client's request
   db.exec('CREATE INDEX IF NOT EXISTS tasks_client ON tasks(client_id)');
   const rcols = db.prepare('PRAGMA table_info(recurring)').all().map(c => c.name);
   if (!rcols.includes('partner_ids')) db.exec("ALTER TABLE recurring ADD COLUMN partner_ids TEXT NOT NULL DEFAULT ''");
@@ -524,7 +528,8 @@ function taskOut(t, me, partners) {
     createdAt: t.created_at, updatedAt: t.updated_at, doneAt: t.done_at, canEdit: canEditTask(me, t),
     canReopen: canReopen(me, t), lastReopen: reopenedBy(t),
     onHold: !!t.on_hold, holdSince: t.hold_since || null, holdNote: t.hold_note || '', requests: t.on_hold ? requestsOf(t.id) : [], clientNote: t.client_note || '', clientNoteAt: t.client_note_at || null, doneByName: t.status === 'done' ? (db.prepare("SELECT u.name FROM task_status_log l JOIN users u ON u.id = l.user_id WHERE l.task_id = ? AND l.to_status = 'done' ORDER BY l.id DESC LIMIT 1").get(t.id)?.name || '') : '',
-    canDelete: canDeleteTask(me, t), selfAdded: t.created_by === t.assignee_id && aList(t).length === 1,
+    canDelete: canDeleteTask(me, t), selfAdded: t.created_by === t.assignee_id && aList(t).length === 1 && !t.client_request_by,
+    clientRequest: t.client_request_by ? { by: t.requester_name || 'Client', text: t.client_request_text || '', triaged: !!t.request_triaged } : null,
   };
 }
 // Deleting stays with the owner, the person who created the task, and the partner over the assignee
@@ -546,8 +551,8 @@ function setTaskPartners(taskId, ids) {
   db.prepare('DELETE FROM task_partners WHERE task_id = ?').run(taskId);
   const ins = db.prepare('INSERT INTO task_partners (task_id, user_id) VALUES (?,?)'); for (const id of ids) ins.run(taskId, id);
 }
-const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, k.name category_name, cl.name client_name, pc.name pcat_name, pp.name project_name FROM tasks t
-  JOIN users a ON a.id = t.assignee_id JOIN users c ON c.id = t.created_by
+const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, k.name category_name, cl.name client_name, pc.name pcat_name, pp.name project_name, pa.name requester_name FROM tasks t
+  JOIN users a ON a.id = t.assignee_id JOIN users c ON c.id = t.created_by LEFT JOIN portal_accounts pa ON pa.id = t.client_request_by
   LEFT JOIN categories k ON k.id = t.category_id LEFT JOIN clients cl ON cl.id = t.client_id
   LEFT JOIN personal_categories pc ON pc.id = t.pcat_id LEFT JOIN personal_projects pp ON pp.id = t.project_id`;
 
@@ -1129,6 +1134,10 @@ route('PATCH', '/api/tasks/:id', true, async (req, res, body, me, params) => {
     if (!full && !mine) throw new HttpError(403, 'You can only update your own tasks.');
     sets.progress = str(body.progress, 1000, 'Progress note');
   }
+  if (body.triage && t.client_request_by) { // the client's request has been looked at and assigned
+    if (!full) throw new HttpError(403, 'Only the partner in charge or the owner can assign a client request.');
+    sets.request_triaged = 1;
+  }
   if ('clientNote' in body) { // shown to the client on their portal
     if (!full && !mine) throw new HttpError(403, 'You can only update your own tasks.');
     if (t.visibility === 'personal' || !t.client_id) throw bad('Only tasks for a client can have an update for the client.');
@@ -1505,6 +1514,109 @@ function serveStatic(req, res, urlPath) {
   });
 }
 
+/* ------------------------------------------------ export clients to Excel */
+// A small .xlsx writer: a zip of a few XML files, built with node:zlib, so the app still needs no packages.
+const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = buf => { let c = 0xFFFFFFFF; for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function makeZip(files) {
+  const zlib = require('node:zlib'); const parts = [], central = []; let off = 0;
+  for (const f of files) {
+    const name = Buffer.from(f.name), data = Buffer.from(f.data), comp = zlib.deflateRawSync(data), crc = crc32(data);
+    const h = Buffer.alloc(30); h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(0x0800, 6); h.writeUInt16LE(8, 8);
+    h.writeUInt32LE(0, 10); h.writeUInt32LE(crc, 14); h.writeUInt32LE(comp.length, 18); h.writeUInt32LE(data.length, 22); h.writeUInt16LE(name.length, 26); h.writeUInt16LE(0, 28);
+    const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(0x0800, 8); c.writeUInt16LE(8, 10);
+    c.writeUInt32LE(0, 12); c.writeUInt32LE(crc, 16); c.writeUInt32LE(comp.length, 20); c.writeUInt32LE(data.length, 24); c.writeUInt16LE(name.length, 28);
+    c.writeUInt32LE(off, 42); central.push(c, name); parts.push(h, name, comp); off += 30 + name.length + comp.length;
+  }
+  const cd = Buffer.concat(central), e = Buffer.alloc(22); e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(files.length, 8); e.writeUInt16LE(files.length, 10);
+  e.writeUInt32LE(cd.length, 12); e.writeUInt32LE(off, 16);
+  return Buffer.concat([...parts, cd, e]);
+}
+const xesc = v => String(v ?? '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const colName = i => { let s = ''; for (i++; i; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + (i - 1) % 26) + s; return s; };
+// sheets: [{ name, header: [...], rows: [[...]], widths: [...], money: Set(colIndex) }]
+function makeXlsx(sheets) {
+  const sheetXml = sh => {
+    const rows = [sh.header, ...sh.rows].map((r, ri) => `<row r="${ri + 1}">` + r.map((v, ci) => {
+      const ref = colName(ci) + (ri + 1);
+      if (ri && sh.money?.has(ci) && v !== '' && v != null && /^-?\d+(\.\d+)?$/.test(String(v))) return `<c r="${ref}" s="2"><v>${v}</v></c>`;
+      return `<c r="${ref}" t="inlineStr"${ri ? ' s="3"' : ' s="1"'}><is><t xml:space="preserve">${xesc(v)}</t></is></c>`;
+    }).join('') + '</row>').join('');
+    const last = colName(sh.header.length - 1) + (sh.rows.length + 1);
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`
+      + (sh.noFreeze ? '<sheetViews><sheetView workbookViewId="0"/></sheetViews>' : '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>')
+      + `<cols>${sh.header.map((_, i) => `<col min="${i + 1}" max="${i + 1}" width="${sh.widths?.[i] || 16}" customWidth="1"/>`).join('')}</cols>`
+      + `<sheetData>${rows}</sheetData>${sh.noFreeze ? '' : `<autoFilter ref="A1:${last}"/>`}</worksheet>`;
+  };
+  const files = [
+    { name: '[Content_Types].xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>` },
+    { name: '_rels/.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
+    { name: 'xl/workbook.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sh, i) => `<sheet name="${xesc(sh.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>` },
+    { name: 'xl/_rels/workbook.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
+    { name: 'xl/styles.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF211F20"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment vertical="top"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>` },
+    ...sheets.map((sh, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: sheetXml(sh) })),
+  ];
+  return makeZip(files);
+}
+// Owner only. Columns match "Import clients", so a file can be edited and imported back.
+// Portal passwords and PINs only when asked for; each one exported is written to the password access log.
+route('GET', '/api/clients/export', true, async (req, res, body, me) => {
+  if (me.role !== 'owner') throw new HttpError(403, 'Only the owner can export clients.');
+  const q = new URL(req.url, 'http://x').searchParams;
+  const scope = ['local', 'intl', 'all'].includes(q.get('scope')) ? q.get('scope') : 'all';
+  const secrets = q.get('secrets') === '1';
+  if (secrets && !CRED_KEY) throw new HttpError(503, 'Passwords cannot be exported because CRED_KEY is not set on the server.');
+  const people = new Map(db.prepare('SELECT id, name FROM users').all().map(u => [u.id, u.name]));
+  const clients = db.prepare('SELECT * FROM clients ORDER BY active DESC, name COLLATE NOCASE').all();
+  const loginsOf = db.prepare('SELECT * FROM client_logins WHERE client_id = ? ORDER BY authority');
+  const staffOf = db.prepare('SELECT user_id FROM client_staff WHERE client_id = ?');
+  const accessOf = db.prepare('SELECT user_id FROM client_access WHERE client_id = ?');
+  const logView = db.prepare('INSERT INTO secret_views (client_id, authority, user_id, viewed_at) VALUES (?,?,?,?)');
+  const now = Date.now(); let revealed = 0;
+  const open = (c, l, what) => { const v = decrypt(l[what]); if (v) { logView.run(c.id, l.authority + ' (Excel export)', me.id, now); revealed++; } return v; };
+  const names = ids => ids.map(id => people.get(id)).filter(Boolean).join(', ');
+  const sheets = [];
+  const run = () => {
+    if (scope !== 'intl') {
+      const loc = clients.filter(c => c.scope !== 'intl');
+      const header = ['Client Name', 'Client Type', 'Code', 'CNIC', 'NTN', 'STRN', 'Email', 'Phone', 'Contact Person', 'Authorized Capital', 'Paid up Capital', 'Partner in charge', 'Staff', 'Status'];
+      for (const a of AUTHORITIES) header.push(`${a} ID`, ...(secrets ? [`${a} Password`, `${a} PIN`] : []));
+      header.push('Notes');
+      const rows = loc.map(c => {
+        const ls = new Map(loginsOf.all(c.id).map(l => [l.authority, l]));
+        const r = [c.name, c.entity_type, c.code, c.cnic, c.ntn, c.strn, c.email, c.phone, c.contact_person, c.authorized_capital || '', c.paid_up_capital || '',
+          people.get(c.manager_id) || '', names(staffOf.all(c.id).map(x => x.user_id)), c.active ? 'Active' : 'Archived'];
+        for (const a of AUTHORITIES) { const l = ls.get(a); r.push(l?.login_id || '', ...(secrets ? [l ? open(c, l, 'secret_enc') : '', l ? open(c, l, 'pin_enc') : ''] : [])); }
+        r.push(c.notes); return r;
+      });
+      const w = [34, 12, 10, 17, 14, 16, 26, 16, 20, 16, 16, 20, 26, 10, ...AUTHORITIES.flatMap(() => secrets ? [16, 16, 8] : [16]), 30];
+      sheets.push({ name: 'Local clients', header, rows, widths: w, money: new Set([9, 10]) });
+    }
+    if (scope !== 'local') {
+      const intl = clients.filter(c => c.scope === 'intl');
+      const header = ['Client Name', 'Client Type', 'Code', 'Country', 'Tax / registration no.', 'Email', 'Phone', 'Contact Person', 'Partner in charge', 'People who can see it', 'Status', 'Portal logins', 'Notes'];
+      const rows = intl.map(c => {
+        const ls = loginsOf.all(c.id).map(l => [l.authority + ': ' + (l.login_id || '—'), ...(secrets ? [l.secret_enc ? 'password ' + open(c, l, 'secret_enc') : '', l.pin_enc ? 'PIN ' + open(c, l, 'pin_enc') : ''] : [])].filter(Boolean).join(', '));
+        return [c.name, c.entity_type, c.code, c.country || '', c.tax_id || '', c.email, c.phone, c.contact_person, people.get(c.manager_id) || '',
+          names(accessOf.all(c.id).map(x => x.user_id)), c.active ? 'Active' : 'Archived', ls.join('\n'), c.notes];
+      });
+      sheets.push({ name: 'International clients', header, rows, widths: [34, 12, 10, 16, 20, 26, 16, 20, 20, 30, 10, 40, 30] });
+    }
+    const when = new Date(now).toLocaleString('en-GB', { timeZone: TZ, dateStyle: 'medium', timeStyle: 'short' });
+    sheets.push({ name: 'About this file', noFreeze: true, header: ['Corporate Brilliance Global: client list'], widths: [110], rows: [
+      [`Exported by ${me.name} on ${when}.`],
+      [secrets ? 'CONFIDENTIAL: this file contains client portal passwords and PINs. Keep it somewhere safe and delete it when you no longer need it. The export was recorded in each client\'s password access log.' : 'Portal passwords and PINs are not included.'],
+      ['The Local clients sheet uses the same columns as Import clients, so you can edit it and import it back. Blank cells never erase saved details or logins.'],
+    ] });
+  };
+  if (secrets) tx(run); else run();
+  const buf = makeXlsx(sheets);
+  const fname = `CBG-Clients-${localToday()}${secrets ? '-CONFIDENTIAL' : ''}.xlsx`;
+  res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${fname}"`,
+    'Content-Length': buf.length, 'Cache-Control': 'no-store', 'X-Revealed': String(revealed) });
+  res.end(buf);
+});
+
 /* ------------------------------------------- hold: waiting for the client */
 function holdTask(me, id) {
   const t = db.prepare(TASK_SELECT + ' WHERE t.id = ?').get(id);
@@ -1577,7 +1689,7 @@ route('GET', '/api/portal/dashboard', 'portal', async (req, res, body, me) => {
   const cs = db.prepare(`SELECT c.*, m.name manager_name FROM portal_access pa JOIN clients c ON c.id = pa.client_id LEFT JOIN users m ON m.id = c.manager_id
                          WHERE pa.account_id = ? AND c.active = 1 ORDER BY c.name`).all(me.id);
   const yearAgo = Date.now() - 400 * 864e5;
-  const q = db.prepare(`SELECT t.id, t.title, t.status, t.due, t.done_at, t.period, t.created_at, t.client_note, t.client_note_at, t.on_hold, t.hold_since, t.hold_note, k.name category
+  const q = db.prepare(`SELECT t.id, t.title, t.status, t.due, t.done_at, t.period, t.created_at, t.client_note, t.client_note_at, t.on_hold, t.hold_since, t.hold_note, t.client_request_by, t.client_request_text, k.name category
                         FROM tasks t LEFT JOIN categories k ON k.id = t.category_id
                         WHERE t.client_id = ? AND t.visibility = 'business' AND (t.status <> 'done' OR t.done_at IS NULL OR t.done_at > ?)
                         ORDER BY (t.status = 'done'), CASE WHEN t.due = '' OR t.due IS NULL THEN 1 ELSE 0 END, t.due, t.done_at DESC`);
@@ -1587,10 +1699,35 @@ route('GET', '/api/portal/dashboard', 'portal', async (req, res, body, me) => {
     contactPerson: c.contact_person, phone: c.phone, email: c.email, partnerName: c.manager_name || '',
     tasks: q.all(c.id, yearAgo).map(t => ({ id: t.id, title: t.title, status: t.status, due: t.due || '', doneAt: t.status === 'done' ? t.done_at : null,
       period: t.period || '', category: t.category || '', update: t.client_note || '', updateAt: t.client_note_at || null, createdAt: t.created_at,
+      requested: !!t.client_request_by, requestText: t.client_request_by ? t.client_request_text || '' : '',
       onHold: !!t.on_hold && t.status !== 'done', holdSince: t.hold_since || null, holdNote: t.on_hold ? t.hold_note || '' : '',
       requests: t.on_hold && t.status !== 'done' ? requestsOf(t.id).map(r => ({ id: r.id, text: r.text, createdAt: r.createdAt, sentAt: r.clientSentAt, receivedAt: r.receivedAt })) : [] })),
   }));
   send(res, 200, { companies });
+});
+
+// The client asks for new work. It becomes a task for the company's partner in charge (or the owner), who can pass it on.
+route('POST', '/api/portal/tasks', 'portal', async (req, res, body, me) => {
+  const c = db.prepare('SELECT c.* FROM portal_access pa JOIN clients c ON c.id = pa.client_id WHERE pa.account_id = ? AND c.id = ? AND c.active = 1').get(me.id, Number(body.clientId));
+  if (!c) throw bad('Choose one of your companies.');
+  const title = str(body.title, 150, 'What you need'); if (!title) throw bad('Write what you need.');
+  const details = str(body.details, 2000, 'Details');
+  let due = str(body.due, 10, 'Date');
+  if (due && (!/^\d{4}-\d{2}-\d{2}$/.test(due) || due < localToday())) throw bad('Choose a date from today onwards, or leave it empty.');
+  const recent = db.prepare("SELECT COUNT(*) n FROM tasks WHERE client_request_by = ? AND created_at > ?").get(me.id, Date.now() - 864e5).n;
+  if (recent >= 20) throw new HttpError(429, 'You have sent many requests today. Please contact us directly.');
+  const boss = (c.manager_id && db.prepare("SELECT id FROM users WHERE id = ? AND role IN ('partner','owner') AND active = 1 AND deleted = 0").get(c.manager_id))
+    || db.prepare("SELECT id FROM users WHERE role = 'owner' AND active = 1 AND deleted = 0 ORDER BY id LIMIT 1").get();
+  if (!boss) throw new HttpError(503, 'Requests cannot be received right now. Please contact us directly.');
+  const now = Date.now();
+  const id = tx(() => {
+    const r = db.prepare(`INSERT INTO tasks (title,notes,priority,due,assignee_id,created_by,created_at,updated_at,updated_by,client_id,visibility,client_request_by,client_request_text)
+                          VALUES (?,?,?,?,?,?,?,?,?,?,'business',?,?)`)
+      .run(title, details ? 'Client\'s request: ' + details : 'Requested by the client on their portal.', 'medium', due, boss.id, boss.id, now, now, boss.id, c.id, me.id, details);
+    setTaskAssignees(Number(r.lastInsertRowid), [boss.id]); return Number(r.lastInsertRowid);
+  });
+  const who = db.prepare('SELECT name FROM users WHERE id = ?').get(boss.id)?.name || '';
+  send(res, 201, { id, sentTo: who });
 });
 
 // The client marks a requested item as sent (or takes it back)

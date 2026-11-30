@@ -84,6 +84,12 @@ To write that update, open a task's **Note** and fill in **Update for the client
 Clients never see portal passwords, internal instructions, progress notes, who is working on a task, other companies, or anything else in the app. Client logins can't open any staff page.
 Deactivate or reset a client's password there too; both sign them out straight away. Login IDs must be different from staff login IDs.
 
+## New work requested by clients
+
+Clients can tap **+ Request new work** on their portal, choose the company, say what they need and, if they like, by when. The request goes to that company's partner in charge (or the owner if there is none).
+It appears at the top of the Tasks page under **New from clients**. Choose **Assign to staff** to pick who does it, the category and the partners. In the same window you can tick **Put on hold** and list the requirements pending from the client. **Hold for client** and **Keep it myself** are there too.
+The client sees the request on their dashboard marked **Your request**, and follows it like any other task. A client can send up to 20 requests a day.
+
 ## Waiting for the client (hold)
 
 When work can't move until the client sends something, use **Hold for client** on the task and list what's needed (one item per line), with an optional message.
@@ -125,6 +131,11 @@ The owner and partners have a **My feed** tab for their own to-dos. Each one is 
 Personal tasks are seen only by the person who added them, not by the owner or anyone else.
 Business tasks use the firm's task categories and a client. Personal tasks use your own **personal categories** and a **Project** instead of a client. Both lists are private to you, and each has **+ Add new…** in the form.
 The owner and partners can also add a new firm task category straight from the task form with **+ Add new category…**.
+
+## Exporting clients to Excel
+
+On **Clients**, the owner (only) can use **Export to Excel** to download every client: local, international, or both, including archived ones. The file has a **Local clients** sheet in the same layout as **Import clients** (so it can be edited and imported back), an **International clients** sheet, and an **About this file** sheet.
+Portal login IDs are included. Passwords and PINs are left out unless you tick **Also include portal passwords and PINs**; that file is named *…-CONFIDENTIAL.xlsx* and every password in it is recorded in the client's **Password access log**. Keep such a file safe and delete it when done.
 
 ## Client portal passwords (CRED_KEY)
 

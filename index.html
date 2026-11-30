@@ -77,6 +77,10 @@
         <div><h1 id="tasksTitle">Tasks</h1><p class="sub" id="tasksSub"></p></div>
         <button class="primary" type="button" id="newTaskBtn" hidden>+ Assign task</button>
       </div>
+      <section class="req-inbox" id="reqInbox" hidden aria-labelledby="reqInboxH">
+        <div class="req-inbox-h"><h2 id="reqInboxH">New from clients <span class="st-count" id="reqInboxN"></span></h2><p>Requests clients sent from their portal. Assign each one to your staff; it then joins the board below.</p></div>
+        <div class="req-list" id="reqList"></div>
+      </section>
       <div class="stats">
         <button type="button" class="stat" data-stat="open" aria-pressed="false"><b id="sOpen">0</b><span>Open</span></button>
         <button type="button" class="stat" data-stat="doing" aria-pressed="false"><b id="sDoing">0</b><span>In progress</span></button>
@@ -120,7 +124,7 @@
     <section id="clientsPage" class="stack-lg" hidden>
       <div class="head">
         <div><h1 id="clientsTitle">Clients</h1><p class="sub" id="clientsSub"></p></div>
-        <div class="mini"><button type="button" id="importClientsBtn" hidden>Import clients</button><button class="primary" type="button" id="newClientBtn" hidden>+ Add client</button></div>
+        <div class="mini"><button type="button" id="exportClientsBtn" hidden>Export to Excel</button><button type="button" id="importClientsBtn" hidden>Import clients</button><button class="primary" type="button" id="newClientBtn" hidden>+ Add client</button></div>
       </div>
       <div class="note warn" id="credsOff" hidden>Saving portal passwords is switched off. Ask the administrator to add a <b>CRED_KEY</b> setting on the server (see the guide).</div>
       <div class="toolbar">
@@ -194,6 +198,7 @@
         <p class="pv-eyebrow" id="pvDate"></p>
         <h1 id="pvHello">Welcome</h1>
         <p class="pv-lead" id="pvLead"></p>
+        <button type="button" class="pv-req-btn" id="pvReqBtn">+ Request new work</button>
       </div>
       <div class="pv-ring pv-ring-lg" id="pvRing" role="img"><div><b id="pvPct">0%</b><span>work completed</span></div></div>
     </div>
@@ -218,6 +223,37 @@
   </div>
   <footer class="pv-foot"><img src="/logo-mark.png" alt="" width="22" height="22"><span>Corporate Brilliance Global</span><em>Envision · Execute · Elevate</em></footer>
 </div>
+
+<!-- Export clients to Excel (owner) -->
+<dialog id="exportDlg">
+  <form id="exportForm" class="stack" method="dialog">
+    <h2>Export clients to Excel</h2>
+    <fieldset class="seg-field"><legend>Which clients</legend>
+      <label><input type="radio" name="exScope" value="all" checked> Local and international</label>
+      <label><input type="radio" name="exScope" value="local"> Local only</label>
+      <label><input type="radio" name="exScope" value="intl"> International only</label>
+    </fieldset>
+    <p class="help">Includes archived clients (marked in a Status column), partner in charge, staff, and portal login IDs. The Local sheet uses the same columns as <b>Import clients</b>, so you can edit it and import it back.</p>
+    <label class="ex-secret"><input type="checkbox" id="exSecrets"> Also include portal passwords and PINs</label>
+    <p class="ex-warn" id="exWarn" hidden>The file will hold every client's passwords in plain text. Keep it somewhere safe, don't email it, and delete it when you're done. Each password exported is recorded in that client's password access log.</p>
+    <p class="form-error" id="exportError" role="alert" hidden></p>
+    <div class="dlg-actions"><button type="button" class="ghost" data-close>Cancel</button><button class="primary" type="submit" id="exportGo">Download Excel file</button></div>
+  </form>
+</dialog>
+
+<!-- Client asks for new work -->
+<dialog id="prqDlg">
+  <form id="prqForm" class="stack" method="dialog" autocomplete="off">
+    <h2>Request new work</h2>
+    <p class="help">Tell us what you need. Your partner in charge receives it straight away, and you can follow its progress here.</p>
+    <label for="prqCo" id="prqCoWrap">For which company<select id="prqCo" required></select></label>
+    <label for="prqTitle">What do you need?<input id="prqTitle" required maxlength="150" placeholder="e.g. Register for sales tax with PRA"></label>
+    <label for="prqDetails">Details <span class="help-inline">(optional)</span><textarea id="prqDetails" maxlength="2000" rows="4" placeholder="Anything that helps us: background, documents you'll send, who to contact"></textarea></label>
+    <label for="prqDue">Needed by <span class="help-inline">(optional)</span><input id="prqDue" type="date"></label>
+    <p class="form-error" id="prqError" role="alert" hidden></p>
+    <div class="dlg-actions"><button type="button" class="ghost" data-close>Cancel</button><button class="primary" type="submit" id="prqSave">Send request</button></div>
+  </form>
+</dialog>
 
 <!-- Hold a task while waiting for the client -->
 <dialog id="holdDlg" class="wide-dlg">
@@ -297,6 +333,13 @@
       <label for="tDue">Due date<input id="tDue" type="date"></label>
     </div>
     <label for="tNotes">Instructions<textarea id="tNotes" maxlength="2000" rows="3"></textarea></label>
+    <div class="t-hold" id="tHoldWrap" hidden>
+      <label class="t-hold-on"><input type="checkbox" id="tHoldOn"> Put on hold: requirements pending from the client</label>
+      <div class="t-hold-body" id="tHoldBody" hidden>
+        <label for="tHoldItems">What's needed from the client <span class="help-inline">(one item per line)</span><textarea id="tHoldItems" rows="3" maxlength="3000" placeholder="Copy of CNIC&#10;Tenancy agreement&#10;Utility bill"></textarea></label>
+        <label for="tHoldNote">Message to the client <span class="help-inline">(optional, shown on their portal)</span><input id="tHoldNote" maxlength="1000"></label>
+      </div>
+    </div>
     <p class="form-error" id="taskError" role="alert" hidden></p>
     <div class="dlg-actions"><button type="button" class="ghost" data-close>Cancel</button><button class="primary" type="submit" id="taskSave">Assign task</button></div>
   </form>
