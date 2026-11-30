@@ -604,3 +604,15 @@ button.hold-badge:focus-visible{outline:2px solid var(--high);outline-offset:2px
 .seg-field label,.ex-secret{flex-direction:row;align-items:center;gap:7px;text-transform:none;letter-spacing:0;font-size:.95rem;font-weight:600;color:var(--text);cursor:pointer}
 .seg-field input,.ex-secret input{width:17px;height:17px;margin:0;accent-color:var(--gold)}
 .ex-warn{margin:0;padding:9px 12px;border-radius:8px;background:var(--late-soft);color:var(--late);font-size:.88rem;font-weight:600}
+
+/* recurring page: category sections */
+.rule-bar{display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end}
+.rule-bar label{flex:0 1 280px;min-width:0}
+.rule-bar-acts{display:flex;gap:14px;margin-left:auto;padding-bottom:10px}
+#ruleTable tr.grp-row td{background:var(--bg);border-left:4px solid var(--gold);padding:8px 12px}
+#ruleTable tr.grp-row.open td{background:var(--gold-soft)}
+#ruleTable tr.grp-child td:first-child{border-left:4px solid var(--gold);padding-left:22px}
+.grp-toggle:disabled{cursor:default}
+.grp-chip.static{cursor:default}
+.grp-chip.g-paused{color:var(--muted)}
+.grp-chip.g-next{background:var(--sunk);border-color:transparent}

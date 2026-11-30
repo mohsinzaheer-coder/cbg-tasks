@@ -1220,6 +1220,7 @@
     return `Yearly · due ${r.dueDay} ${MONTHS[(r.dueMonth || 1) - 1]}`;
   }
   const ruleIntl = r => clientById(r.clientId)?.scope === 'intl';
+  const ruleView = { cat: '', open: new Set() };
   function renderRules() {
     const both = hasIntlBoard() && hasLocalBoard();
     if (!hasIntlBoard()) state.recBoard = 'local'; else if (!hasLocalBoard()) state.recBoard = 'intl';
@@ -1227,12 +1228,43 @@
     document.querySelectorAll('#recBoard button').forEach(b => { const on = b.dataset.board === state.recBoard; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
     const intl = state.recBoard === 'intl';
     $('#newRuleBtn').textContent = intl ? '+ Add international recurring task' : '+ Add recurring task';
-    const rules = state.rules.filter(r => ruleIntl(r) === intl);
+    const all = state.rules.filter(r => ruleIntl(r) === intl);
+    const catOf = r => r.categoryName || 'No category';
+    // category filter, with how many recurring tasks each has
+    const cs = $('#rfCat'), keep = cs.value || ruleView.cat; cs.replaceChildren(); opt(cs, '', `All categories (${all.length})`);
+    const cats = [...new Set(all.map(catOf))].sort((a, b) => a === 'No category' ? 1 : b === 'No category' ? -1 : a.localeCompare(b));
+    for (const c of cats) opt(cs, c, `${c} (${all.filter(r => catOf(r) === c).length})`);
+    cs.value = cats.includes(keep) ? keep : ''; ruleView.cat = cs.value;
+    const q = $('#rfSearch').value.trim().toLowerCase();
+    const rules = all.filter(r => (!ruleView.cat || catOf(r) === ruleView.cat) && (!q || `${r.title} ${r.clientName} ${r.assigneeName}`.toLowerCase().includes(q)));
     const tb = $('#ruleTable tbody'); tb.replaceChildren();
-    if (!rules.length) { const tr = el('tr'); const td = el('td', 'empty-state', intl ? 'No recurring tasks for international clients yet. Use “Add international recurring task” for VAT returns, payroll, annual accounts and so on.' : 'No recurring tasks yet. Add your monthly, quarterly and yearly returns here.'); td.colSpan = 6; tr.append(td); tb.append(tr); }
-    for (const r of rules) {
-      const tr = el('tr', r.active ? '' : 'paused');
-      const t = el('td'); t.append(el('b', null, r.title)); if (r.categoryName) t.append(el('small', null, r.categoryName)); tr.append(t);
+    $('#rfOpenAll').closest('.rule-bar').hidden = !all.length;
+    if (!all.length) { const tr = el('tr'); const td = el('td', 'empty-state', intl ? 'No recurring tasks for international clients yet. Use “Add international recurring task” for VAT returns, payroll, annual accounts and so on.' : 'No recurring tasks yet. Add your weekly, monthly, quarterly and yearly returns here.'); td.colSpan = 6; tr.append(td); tb.append(tr); }
+    else if (!rules.length) { const tr = el('tr'); const td = el('td', 'empty-state', 'No recurring tasks match.'); td.colSpan = 6; tr.append(td); tb.append(tr); }
+    const groups = new Map(); for (const r of rules) { const k = catOf(r); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+    const order = [...groups.keys()].sort((a, b) => a === 'No category' ? 1 : b === 'No category' ? -1 : a.localeCompare(b));
+    const forceOpen = !!q || !!ruleView.cat || order.length === 1; // searching or one category: show the rows straight away
+    const FREQ = { weekly: 'Weekly', monthly: 'Monthly', quarterly: 'Quarterly', annual: 'Yearly' };
+    for (const k of order) {
+      const list = groups.get(k).sort((a, b) => a.title.localeCompare(b.title) || (a.clientName || '').localeCompare(b.clientName || ''));
+      const key = (intl ? 'i|' : 'l|') + k; const open = forceOpen || ruleView.open.has(key);
+      const hr = el('tr', 'grp-row' + (open ? ' open' : '')); const td = el('td'); td.colSpan = 6; const head = el('div', 'grp-head');
+      const tog = btn('', 'grp-toggle', () => { if (forceOpen) return; open ? ruleView.open.delete(key) : ruleView.open.add(key); renderRules(); });
+      tog.setAttribute('aria-expanded', open); if (forceOpen) tog.disabled = true;
+      const clients = new Set(list.map(r => r.clientId).filter(Boolean)).size, paused = list.filter(r => !r.active).length;
+      const tx = el('span', 'grp-title'); tx.append(el('b', null, k), el('small', null, `${list.length} recurring task${list.length === 1 ? '' : 's'}${clients ? ` · ${clients} client${clients === 1 ? '' : 's'}` : ''}`));
+      tog.append(el('span', 'grp-chev', '▸'), el('span', 'grp-ic', '↻'), tx);
+      const chips = el('span', 'grp-chips');
+      const fc = {}; for (const r of list) fc[r.frequency] = (fc[r.frequency] || 0) + 1;
+      for (const f of ['weekly', 'monthly', 'quarterly', 'annual']) if (fc[f]) { const c = el('span', 'grp-chip static'); c.append(el('b', null, String(fc[f])), document.createTextNode(' ' + FREQ[f])); chips.append(c); }
+      if (paused) chips.append(el('span', 'grp-chip static g-paused', `${paused} paused`));
+      const next = list.filter(r => r.active && r.nextDue).map(r => r.nextDue).sort()[0];
+      if (next) chips.append(el('span', 'grp-chip static g-next', 'Next due ' + fmtDate(next)));
+      head.append(tog, chips); td.append(head); hr.append(td); tb.append(hr);
+      if (!open) continue;
+      for (const r of list) {
+      const tr = el('tr', 'grp-child' + (r.active ? '' : ' paused'));
+      const t = el('td'); t.append(el('b', null, r.title)); tr.append(t);
       tr.append(el('td', null, r.clientName || '—'));
       const who = el('td', null, r.assigneeName); const pn = r.partnerIds.map(id => userById(id)?.name).filter(Boolean); if (pn.length) who.append(el('small', null, 'Partners: ' + pn.join(', '))); tr.append(who);
       const s = el('td', null, schedule(r)); s.append(el('small', null, `Added to board ${r.leadDays} day${r.leadDays === 1 ? '' : 's'} before`)); tr.append(s);
@@ -1244,11 +1276,16 @@
         else a.append(btn(r.active ? 'Pause' : 'Resume', 'ghost', () => saveRule(r, { active: !r.active }, r.active ? 'Paused' : 'Resumed')), btn('Edit', 'ghost', () => openRule(r)), btn('Delete', 'ghost danger', () => { state.confirm = key; renderRules(); }));
       }
       tr.append(a); tb.append(tr);
+      }
     }
     // categories (owner)
     const chips = $('#catChips'); chips.replaceChildren();
     for (const c of state.categories) { const ch = el('span', 'chip', c.name); const x = btn('×', '', () => delCat(c)); x.setAttribute('aria-label', 'Remove ' + c.name); ch.append(x); chips.append(ch); }
   }
+  $('#rfCat').addEventListener('change', () => { ruleView.cat = $('#rfCat').value; renderRules(); });
+  $('#rfSearch').addEventListener('input', () => renderRules());
+  $('#rfOpenAll').onclick = () => { const intl = state.recBoard === 'intl'; for (const r of state.rules) if (ruleIntl(r) === intl) ruleView.open.add((intl ? 'i|' : 'l|') + (r.categoryName || 'No category')); renderRules(); };
+  $('#rfCloseAll').onclick = () => { ruleView.open.clear(); renderRules(); };
   async function saveRule(r, patch, msg) {
     try { const res = await api('PATCH', '/api/recurring/' + r.id, patch); state.rules = state.rules.map(x => x.id === r.id ? res.rule : x); if (res.created) await refresh(); else renderRules(); toast(msg); }
     catch (err) { toast(err.message); }

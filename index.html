@@ -148,6 +148,11 @@
         <button type="button" role="tab" data-board="local" aria-selected="true" class="on">Local</button>
         <button type="button" role="tab" data-board="intl" aria-selected="false">International</button>
       </div>
+      <div class="rule-bar">
+        <label for="rfCat">Category<select id="rfCat"></select></label>
+        <label for="rfSearch">Search<input type="search" id="rfSearch" placeholder="Task or client"></label>
+        <div class="rule-bar-acts"><button type="button" class="link" id="rfOpenAll">Open all</button><button type="button" class="link" id="rfCloseAll">Close all</button></div>
+      </div>
       <div class="table-wrap"><table class="table" id="ruleTable">
         <thead><tr><th>Task</th><th>Client</th><th>Assigned to</th><th>Schedule</th><th>Next due</th><th></th></tr></thead>
         <tbody></tbody>

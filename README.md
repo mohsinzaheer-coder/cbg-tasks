@@ -98,6 +98,10 @@ When work can't move until the client sends something, use **Hold for client** o
 - Tick each item as it reaches you. When everything is received, the hold ends by itself. **End hold** ends it early; marking the task Done ends it too.
 - **Copy reminder message** copies a ready-written reminder listing the pending items, to paste into WhatsApp or email.
 
+## Recurring page sections
+
+The **Recurring** page is split into one section per task category (e.g. SECP / Corporate, Sales Tax). Each section header shows how many recurring tasks and clients it has, how many are weekly, monthly, quarterly or yearly, any paused, and the next due date. Click a header to open it, or use **Open all** / **Close all**. The **Category** filter and **Search** (task or client) narrow the list and open the matching sections.
+
 ## Recurring tasks grouped by category
 
 On the Tasks board (table view), recurring tasks are gathered under their category, e.g. **SECP / Corporate** or **Sales Tax**. Each category is one row showing how many are Pending, In progress and Done, a progress bar, and any overdue. Click the row to open the tasks in it, or click **Pending**, **In progress** or **Done** to open just those. Untick **Group recurring by category** to see every task in one list again.
